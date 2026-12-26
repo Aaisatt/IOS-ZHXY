@@ -24,7 +24,7 @@ final class GradientBackgroundView: UIView {
 }
 
 /// 仿 iOS 液态玻璃的视图：毛玻璃 + 渐变高光 + 白色描边 + 连续圆角。
-final class GlassView: UIView {
+class GlassView: UIView {
     private let blurView: UIVisualEffectView
     private let gradientLayer = CAGradientLayer()
     private let cornerRadiusValue: CGFloat
