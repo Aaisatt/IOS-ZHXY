@@ -27,6 +27,10 @@ final class MainViewController: UIViewController, UIGestureRecognizerDelegate {
     var queryLoading = false
 
     var actionBusy = false
+    var sessionGen = 0
+    var loadingOverlay: UIView?
+    var logoutDialog: UIView?
+    var logoutDialogBox: UIView?
     var activePanel = ""
     let panelHeight: CGFloat = 210
 
@@ -65,9 +69,8 @@ final class MainViewController: UIViewController, UIGestureRecognizerDelegate {
 
     override func loadView() {
         view = GradientBackgroundView(colors: [
-            UIColor(hex: 0xEAF8EF),
-            UIColor(hex: 0xD2EEDD),
-            UIColor(hex: 0xB9E3CB)
+            UIColor(hex: 0xE6F6EC),
+            UIColor(hex: 0xE6F6EC)
         ])
     }
 
@@ -382,16 +385,199 @@ final class MainViewController: UIViewController, UIGestureRecognizerDelegate {
     }
 
     @objc func onLogoutTap() {
-        let a = UIAlertController(title: "退出账号", message: "确定退出当前账号吗？", preferredStyle: .alert)
-        a.addAction(UIAlertAction(title: "取消", style: .cancel, handler: nil))
-        a.addAction(UIAlertAction(title: "退出", style: .default, handler: { _ in self.doLogout() }))
-        present(a, animated: true)
+        confirmLogout()
+    }
+
+    func confirmLogout() {
+        if logoutDialog != nil { return }
+        let host = view!
+        let overlay = UIView()
+        overlay.backgroundColor = UIColor(white: 0, alpha: 0.4)
+        overlay.translatesAutoresizingMaskIntoConstraints = false
+        host.addSubview(overlay)
+        NSLayoutConstraint.activate([
+            overlay.topAnchor.constraint(equalTo: host.topAnchor),
+            overlay.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+            overlay.trailingAnchor.constraint(equalTo: host.trailingAnchor),
+            overlay.bottomAnchor.constraint(equalTo: host.bottomAnchor)
+        ])
+        overlay.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(onLogoutOverlayTap)))
+
+        let card = GlassView(radius: 22,
+                             c1: UIColor.white.withAlphaComponent(0.95),
+                             c2: UIColor.white.withAlphaComponent(0.85),
+                             stroke: UIColor.white.withAlphaComponent(0.8))
+        card.translatesAutoresizingMaskIntoConstraints = false
+        overlay.addSubview(card)
+
+        let title = makeLabel("退出账号", size: 17, weight: .bold, color: UIColor(hex: 0x153B26))
+        title.textAlignment = .center
+        let msg = makeLabel("确定退出当前账号吗？", size: 13, color: UIColor(hex: 0x3F6B53), lines: 0)
+        msg.textAlignment = .center
+
+        let cancelBtn = GlassButton(title: "取消", fontSize: 15, radius: 18)
+        cancelBtn.addTarget(self, action: #selector(onCancelLogoutTap), for: .touchUpInside)
+        let exitBtn = GlassButton(title: "退出", fontSize: 15, radius: 18)
+        exitBtn.addTarget(self, action: #selector(onConfirmLogoutTap), for: .touchUpInside)
+        cancelBtn.heightAnchor.constraint(equalToConstant: 46).isActive = true
+        exitBtn.heightAnchor.constraint(equalToConstant: 46).isActive = true
+        let btnRow = UIStackView(arrangedSubviews: [cancelBtn, exitBtn])
+        btnRow.axis = .horizontal
+        btnRow.spacing = 10
+        btnRow.distribution = .fillEqually
+
+        let box = UIStackView(arrangedSubviews: [title, msg, btnRow])
+        box.axis = .vertical
+        box.spacing = 8
+        box.setCustomSpacing(16, after: msg)
+        box.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(box)
+        NSLayoutConstraint.activate([
+            card.centerXAnchor.constraint(equalTo: overlay.centerXAnchor),
+            card.centerYAnchor.constraint(equalTo: overlay.centerYAnchor),
+            card.widthAnchor.constraint(equalToConstant: min(300, host.bounds.width - 56)),
+            box.topAnchor.constraint(equalTo: card.topAnchor, constant: 24),
+            box.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 22),
+            box.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -22),
+            box.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -18)
+        ])
+
+        overlay.alpha = 0
+        card.alpha = 0
+        card.transform = CGAffineTransform(scaleX: 0.82, y: 0.82)
+        logoutDialog = overlay
+        logoutDialogBox = card
+        UIView.animate(withDuration: 0.18) { overlay.alpha = 1 }
+        UIView.animate(withDuration: 0.32, delay: 0,
+                       usingSpringWithDamping: 0.62,
+                       initialSpringVelocity: 0.6,
+                       options: [.allowUserInteraction], animations: {
+            card.alpha = 1
+            card.transform = .identity
+        })
+    }
+
+    @objc private func onLogoutOverlayTap() { dismissLogoutDialog() }
+    @objc private func onCancelLogoutTap() { dismissLogoutDialog() }
+    @objc private func onConfirmLogoutTap() {
+        dismissLogoutDialog { [weak self] in self?.doLogout() }
+    }
+
+    func dismissLogoutDialog(_ after: (() -> Void)? = nil) {
+        guard let overlay = logoutDialog else {
+            after?()
+            return
+        }
+        let box = logoutDialogBox
+        logoutDialog = nil
+        logoutDialogBox = nil
+        overlay.isUserInteractionEnabled = false
+        overlay.layer.removeAllAnimations()
+        box?.layer.removeAllAnimations()
+        if let box = box {
+            UIView.animate(withDuration: 0.18) {
+                box.transform = CGAffineTransform(scaleX: 0.9, y: 0.9)
+                box.alpha = 0
+            }
+        }
+        UIView.animate(withDuration: 0.18, animations: {
+            overlay.alpha = 0
+        }, completion: { _ in
+            overlay.removeFromSuperview()
+            after?()
+        })
+    }
+
+    func showActionLoading(_ text: String) {
+        if loadingOverlay != nil { return }
+        let host = view!
+        let overlay = UIView()
+        overlay.backgroundColor = UIColor(white: 0, alpha: 0.333)
+        overlay.translatesAutoresizingMaskIntoConstraints = false
+        host.addSubview(overlay)
+        NSLayoutConstraint.activate([
+            overlay.topAnchor.constraint(equalTo: host.topAnchor),
+            overlay.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+            overlay.trailingAnchor.constraint(equalTo: host.trailingAnchor),
+            overlay.bottomAnchor.constraint(equalTo: host.bottomAnchor)
+        ])
+
+        let card = GlassView(radius: 20,
+                             c1: UIColor.white.withAlphaComponent(0.95),
+                             c2: UIColor.white.withAlphaComponent(0.85),
+                             stroke: UIColor.white.withAlphaComponent(0.8))
+        card.translatesAutoresizingMaskIntoConstraints = false
+        overlay.addSubview(card)
+
+        let spinner = UIActivityIndicatorView(style: .large)
+        spinner.color = UIColor(hex: 0x2E8B57)
+        spinner.translatesAutoresizingMaskIntoConstraints = false
+        let label = makeLabel(text, size: 14, weight: .bold, color: UIColor(hex: 0x153B26), lines: 0)
+        label.textAlignment = .center
+        label.translatesAutoresizingMaskIntoConstraints = false
+
+        card.addSubview(spinner)
+        card.addSubview(label)
+        NSLayoutConstraint.activate([
+            card.centerXAnchor.constraint(equalTo: overlay.centerXAnchor),
+            card.centerYAnchor.constraint(equalTo: overlay.centerYAnchor),
+            card.widthAnchor.constraint(greaterThanOrEqualToConstant: 160),
+            card.widthAnchor.constraint(lessThanOrEqualToConstant: 280),
+            spinner.topAnchor.constraint(equalTo: card.topAnchor, constant: 24),
+            spinner.centerXAnchor.constraint(equalTo: card.centerXAnchor),
+            spinner.widthAnchor.constraint(equalToConstant: 46),
+            spinner.heightAnchor.constraint(equalToConstant: 46),
+            label.topAnchor.constraint(equalTo: spinner.bottomAnchor, constant: 12),
+            label.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 28),
+            label.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -28),
+            label.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -20)
+        ])
+        spinner.startAnimating()
+        overlay.alpha = 0
+        loadingOverlay = overlay
+        UIView.animate(withDuration: 0.15) { overlay.alpha = 1 }
+    }
+
+    func dismissActionLoading(_ after: (() -> Void)? = nil) {
+        guard let overlay = loadingOverlay else {
+            after?()
+            return
+        }
+        loadingOverlay = nil
+        overlay.isUserInteractionEnabled = false
+        overlay.layer.removeAllAnimations()
+        UIView.animate(withDuration: 0.15, animations: {
+            overlay.alpha = 0
+        }, completion: { _ in
+            overlay.removeFromSuperview()
+            after?()
+        })
     }
 
     func doLogout() {
+        sessionGen += 1
         stopMonitor()
         api.auth = nil
         api.clearCookies()
+        if let o = loadingOverlay {
+            o.layer.removeAllAnimations()
+            o.removeFromSuperview()
+            loadingOverlay = nil
+        }
+        if let o = logoutDialog {
+            o.layer.removeAllAnimations()
+            o.removeFromSuperview()
+            logoutDialog = nil
+        }
+        logoutDialogBox?.layer.removeAllAnimations()
+        logoutDialogBox = nil
+        if let o = popupOverlay {
+            o.layer.removeAllAnimations()
+            o.removeFromSuperview()
+            popupOverlay = nil
+        }
+        popupBox?.layer.removeAllAnimations()
+        popupBox = nil
         activePanel = ""
         queryLoading = false
         queryLastCheck = ""

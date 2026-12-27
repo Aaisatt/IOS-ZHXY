@@ -47,6 +47,8 @@ final class Api {
     let pubKeyBase64 = "MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQCXjTb6oR8czwHnjnfBJrl8C6DWHzd0Ce49WCxInfjiRh9BYq6twAS2r306zA0pnMPfIiSLYXMt1McnvvaISZ7ZUnEgA5WSLTJBmtOqTcY9f6DRpZQmWg0TtsDmPcJpvLM7Si/8eDD7iANmwWNcpkYBnPqYzM0K+3Kf1qaHLVbskQIDAQAB"
 
     var auth: String?
+    var lastLoginUserNumber = ""
+    var lastLoginOrg = ""
     let session: URLSession
 
     init() {
@@ -196,6 +198,8 @@ final class Api {
         }
 
         var name = un
+        lastLoginUserNumber = un
+        lastLoginOrg = ""
         do {
             let r2 = try http("GET", base + "/portal/api/login/user?version=V1.0", headers: vh())
             let j2 = try jsonObj(r2.body)
@@ -203,11 +207,154 @@ final class Api {
                let ps = rr["platformSysUserVO"] as? [String: Any] {
                 let n = str(ps["name"])
                 if !n.isEmpty { name = n }
+                let u = str(ps["userNumber"])
+                if !u.isEmpty { lastLoginUserNumber = u }
             }
         } catch {
             // ignore, fallback to account
         }
+        lastLoginOrg = fetchLoginOrg()
         return name
+    }
+
+    // MARK: - SMS login
+
+    func fetchCaptchaOpsid(phone: String) throws -> String {
+        let url = base + "/identification/captcha?version=V1.0&client=web-platform&type=account&value=" + enc(phone)
+        let r = try http("GET", url)
+        let j = try jsonObj(r.body)
+        var opsid = str((j["result"] as? [String: Any])?["opsid"])
+        if opsid.isEmpty { opsid = str(j["opsid"]) }
+        if opsid.isEmpty {
+            var m = str(j["message"])
+            if m.isEmpty { m = r.body }
+            throw ApiError("获取验证码会话失败：" + m)
+        }
+        return opsid
+    }
+
+    func fetchCaptchaSvg(opsid: String) throws -> String {
+        let req: [String: Any] = ["opsid": opsid]
+        let body = String(data: try JSONSerialization.data(withJSONObject: req), encoding: .utf8) ?? "{}"
+        let r = try http("POST", base + "/identification/captcha?version=V1.0&client=web-platform",
+                         body: body, contentType: "application/json;charset=UTF-8")
+        let j = try jsonObj(r.body)
+        let svg = str((j["result"] as? [String: Any])?["captcha"])
+        if svg.isEmpty { throw ApiError("图形验证码加载失败") }
+        return svg
+    }
+
+    func smsSendRaw(phone: String, opsid: String, captcha: String) -> (status: Int, message: String) {
+        var req: [String: Any] = ["phone": phone, "opsid": opsid]
+        if !captcha.isEmpty { req["captcha"] = captcha }
+        let t = String(Int(Date().timeIntervalSince1970 * 1000))
+        let url = base + "/identification/short-msg/rp?version=V1.0&client=web-platform&time=" + t
+        do {
+            let body = String(data: try JSONSerialization.data(withJSONObject: req), encoding: .utf8) ?? "{}"
+            let r = try http("POST", url, body: body, contentType: "application/json;charset=UTF-8")
+            if let j = try? jsonObj(r.body) {
+                return (intVal(j["status"]), str(j["message"]))
+            }
+            return (-1, "HTTP \(r.code)")
+        } catch {
+            return (-1, error.localizedDescription)
+        }
+    }
+
+    func smsLogin(phone: String, code: String, opsid: String) throws -> String {
+        clearCookies()
+        lastLoginUserNumber = ""
+        lastLoginOrg = ""
+        let req: [String: Any] = ["opsid": opsid, "code": code]
+        let t = String(Int(Date().timeIntervalSince1970 * 1000))
+        let url = base + "/identification/short-msg/eu?version=V1.0&client=web-platform&time=" + t
+        let body = String(data: try JSONSerialization.data(withJSONObject: req), encoding: .utf8) ?? "{}"
+        let r = try http("POST", url, body: body, contentType: "application/json;charset=UTF-8")
+        let j = try jsonObj(r.body)
+        let st = intVal(j["status"])
+        if st == 2012 {
+            var names: [String] = []
+            if let arr = j["result"] as? [[String: Any]] {
+                for o in arr {
+                    let n = str(o["name"])
+                    let u = str(o["userNumber"])
+                    names.append(n + "（" + u + "）")
+                }
+            }
+            throw ApiError("该手机号绑定了多个账号，请改用账号密码登录：" + names.joined(separator: "、"))
+        }
+        if st != 200 {
+            var m = str(j["message"])
+            if m.isEmpty { m = "HTTP \(r.code)" }
+            throw ApiError("登录失败：" + m)
+        }
+        var tok = cookieValue("authorization") ?? ""
+        if tok.isEmpty { tok = str(j["token"]) }
+        if tok.isEmpty, let rr = j["result"] as? [String: Any] { tok = str(rr["token"]) }
+        if tok.isEmpty { throw ApiError("登录成功但未拿到会话") }
+        auth = tok
+
+        var name = phone
+        do {
+            let r2 = try http("GET", base + "/portal/api/login/user?version=V1.0", headers: vh())
+            let j2 = try jsonObj(r2.body)
+            if let rr = j2["result"] as? [String: Any],
+               let ps = rr["platformSysUserVO"] as? [String: Any] {
+                let n = str(ps["name"])
+                if !n.isEmpty { name = n }
+                let u = str(ps["userNumber"])
+                if !u.isEmpty { lastLoginUserNumber = u }
+            }
+        } catch { }
+        lastLoginOrg = fetchLoginOrg()
+        return name
+    }
+
+    func fetchLoginOrg() -> String {
+        guard let r = try? http("GET", base + "/ynedut/homepage/getLoginUserInfo.htm", headers: vh()),
+              let j = try? jsonObj(r.body) else { return "" }
+        if let ps = j["platformSysUserVO"] as? [String: Any] {
+            let o = str(ps["orgName"])
+            if !o.isEmpty { return o }
+        }
+        if let res = j["result"] as? [String: Any] {
+            if let ps = res["platformSysUserVO"] as? [String: Any] {
+                let o = str(ps["orgName"])
+                if !o.isEmpty { return o }
+            }
+            let o = str(res["orgName"])
+            if !o.isEmpty { return o }
+        }
+        return str(j["orgName"])
+    }
+
+    // MARK: - 自批检测（换机 / 重装后恢复自批标记）
+
+    func isSelfApprovedFlow(_ lv: Leave) -> Bool {
+        if lv.procInstId.isEmpty { return false }
+        do {
+            let r = try http("GET",
+                             base + "/ynedut/commonFlowJs/queryLCActOperTrack.htm?procInstId=" + enc(lv.procInstId),
+                             headers: vh())
+            if r.code >= 400 { return false }
+            let j = try jsonObj(r.body)
+            guard let res = j["result"] as? [String: Any],
+                  let track = res["trackList"] as? [[String: Any]],
+                  !track.isEmpty else { return false }
+            var hasApply = false
+            for t in track {
+                let act = str(t["actName"])
+                let op = str(t["approvalOpinion"])
+                if act.contains("申请") && op.contains("提交") {
+                    hasApply = true
+                    continue
+                }
+                return false
+            }
+            return hasApply
+        } catch {
+            return false
+        }
     }
 
     // MARK: - leave APIs

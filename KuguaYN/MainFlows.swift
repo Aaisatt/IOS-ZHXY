@@ -74,6 +74,33 @@ extension MainViewController {
 
     // MARK: - refresh leaves
 
+    /// 换机 / 重装后恢复「自批」标记：仅看 7 天内、已通过（status==1）且未记录的假条，
+    /// 逐个查审批轨迹，轨迹全部为「申请 + 提交」（无班主任审批记录）的判为自批。
+    private func recoverSelfApproved(_ all: [Leave]) -> [String] {
+        var found: [String] = []
+        let fmt = DateFormatter()
+        fmt.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        fmt.locale = Locale(identifier: "zh_CN")
+        let cutoff = Date().addingTimeInterval(-7 * 24 * 3600)
+        let known = snapshotSelfApproved()
+        var cands: [Leave] = []
+        for lv in all {
+            if lv.status != 1 { continue }
+            if known.contains(lv.id) { continue }
+            if lv.procInstId.isEmpty { continue }
+            guard let d = fmt.date(from: lv.createTime) else { continue }
+            if d < cutoff { continue }
+            cands.append(lv)
+        }
+        cands.sort { $0.createTime > $1.createTime }
+        for lv in cands.prefix(10) {
+            if api.isSelfApprovedFlow(lv) {
+                found.append(lv.id)
+            }
+        }
+        return found
+    }
+
     func refreshLeavesAsync() {
         DispatchQueue.global().async { [weak self] in
             guard let self = self else { return }
@@ -90,6 +117,22 @@ extension MainViewController {
                     self.leaves = show
                     self.renderList()
                     self.log("已刷新：显示 \(n) 条（待审核 / 自批）")
+                }
+                let recovered = self.recoverSelfApproved(all)
+                if !recovered.isEmpty {
+                    self.onMain {
+                        for id in recovered { self.addSelfApproved(id) }
+                        self.saveSelfApproved()
+                        self.log("换机恢复：检测到 \(recovered.count) 条自批假条，已加入列表")
+                        let set2 = self.snapshotSelfApproved()
+                        var show2: [Leave] = []
+                        for lv in all where lv.status == 3 || set2.contains(lv.id) {
+                            show2.append(lv)
+                        }
+                        show2.sort { $0.createTime > $1.createTime }
+                        self.leaves = show2
+                        self.renderList()
+                    }
                 }
             } catch {
                 let msg = error.localizedDescription
@@ -121,6 +164,8 @@ extension MainViewController {
         }
 
         setActionBusy(true)
+        let gen = sessionGen
+        onMain { self.showActionLoading("正在通过 \(todo.count) 条假条…") }
         log("开始把 \(todo.count) 条假条改为通过")
 
         DispatchQueue.global().async { [weak self] in
@@ -150,14 +195,20 @@ extension MainViewController {
 
             let ok = approved.count
             self.onMain {
+                guard gen == self.sessionGen else { return }
                 self.renderList()
                 self.setActionBusy(false)
-                if ok > 0 {
-                    self.showSuccessPopup(title: "操作成功", detail: "已通过 \(ok) 条\n开始监控闸机同步")
+                self.dismissActionLoading {
+                    if ok > 0 {
+                        self.showSuccessPopup(title: "操作成功", detail: "已通过 \(ok) 条\n开始监控闸机同步")
+                    } else {
+                        self.toast("操作失败，详见日志")
+                    }
                 }
             }
             if ok > 0 {
                 self.onMain {
+                    guard gen == self.sessionGen else { return }
                     for lv in approved { self.addSyncTarget(lv) }
                 }
                 self.sendNotification(title: "假条已通过", body: "已自批 \(ok) 条，正在监控闸机同步")
@@ -177,6 +228,8 @@ extension MainViewController {
         }
         let todo = sel
         setActionBusy(true)
+        let gen = sessionGen
+        onMain { self.showActionLoading("正在追回并删除 \(todo.count) 条假条…") }
         log("开始追回 \(todo.count) 条假条（理由：无）")
 
         DispatchQueue.global().async { [weak self] in
@@ -210,6 +263,7 @@ extension MainViewController {
             let fRecalled = recalled
             let fDeleted = deleted
             self.onMain {
+                guard gen == self.sessionGen else { return }
                 if !removedIds.isEmpty {
                     self.leaves.removeAll { removedIds.contains($0.id) }
                     for id in removedIds {
@@ -220,14 +274,18 @@ extension MainViewController {
                 self.renderList()
                 self.renderMonitorPanel()
                 self.setActionBusy(false)
-                if fRecalled > 0 {
-                    let detail: String
-                    if fDeleted == fRecalled {
-                        detail = "假条已追回并删除 \(fDeleted) 条\n追回理由：无"
+                self.dismissActionLoading {
+                    if fRecalled > 0 {
+                        let detail: String
+                        if fDeleted == fRecalled {
+                            detail = "假条已追回并删除 \(fDeleted) 条\n追回理由：无"
+                        } else {
+                            detail = "已追回 \(fRecalled) 条，其中删除 \(fDeleted) 条\n追回理由：无"
+                        }
+                        self.showSuccessPopup(title: "操作成功", detail: detail)
                     } else {
-                        detail = "已追回 \(fRecalled) 条，其中删除 \(fDeleted) 条\n追回理由：无"
+                        self.toast("操作失败，详见日志")
                     }
-                    self.showSuccessPopup(title: "操作成功", detail: detail)
                 }
             }
         }
