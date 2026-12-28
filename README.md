@@ -2,6 +2,8 @@
 
 「智慧校园 · 假条小助手」的 iOS 版本，与 Android 版（`../kugua-yn`）功能对齐：纯原生 UIKit，无第三方依赖（不用 CocoaPods / SPM，系统框架即可编译）。
 
+
+**备注：仅支持广西二轻技师学院**
 > 说明：当前工作机是 Windows，没有 macOS / Xcode 工具链，所以这里交付的是**完整可编译的 Xcode 工程源码**，并附一条 GitHub Actions 流水线（自带 macOS runner），推上 GitHub 即可自动产出**未签名 `.ipa`**；签名由你自己完成（Xcode 自动签名 / 自备重签工具）。
 
 ---
