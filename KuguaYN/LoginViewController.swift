@@ -38,9 +38,7 @@ final class LoginViewController: UIViewController {
     private let spinner = UIActivityIndicatorView(style: .medium)
     private let spinnerWrap = UIView()
 
-    private let savedNameLabel = UILabel()
-    private let savedNumLabel = UILabel()
-    private let savedPwdLabel = UILabel()
+    private var savedRowsStack: UIStackView!
 
     private var pwdVisible = false
     private var loginBusy = false
@@ -71,11 +69,9 @@ final class LoginViewController: UIViewController {
         navigationController?.setNavigationBarHidden(true, animated: false)
         buildUI()
 
-        let d = UserDefaults.standard
-        let su = d.string(forKey: "un") ?? ""
-        if !su.isEmpty {
-            unEdit.text = su
-            pwdEdit.text = d.string(forKey: "pwd") ?? ""
+        if let first = loadAccounts().first {
+            unEdit.text = first["un"] ?? ""
+            pwdEdit.text = first["pwd"] ?? ""
         }
         updateSavedCard()
 
@@ -319,41 +315,105 @@ final class LoginViewController: UIViewController {
     private func buildSavedCard() {
         let savedStack = UIStackView()
         savedStack.axis = .vertical
-        savedStack.spacing = 2
+        savedStack.spacing = 8
 
-        savedStack.addArrangedSubview(makeLabel("已保存账号", size: 12, color: UIColor(hex: 0x5E826D)))
+        savedStack.addArrangedSubview(makeLabel("已保存账号（最多 2 个）", size: 12, color: UIColor(hex: 0x5E826D)))
 
-        savedNameLabel.font = UIFont.boldSystemFont(ofSize: 16)
-        savedNameLabel.textColor = UIColor(hex: 0x153B26)
-        savedStack.addArrangedSubview(savedNameLabel)
-
-        savedNumLabel.font = UIFont.systemFont(ofSize: 12)
-        savedNumLabel.textColor = UIColor(hex: 0x335F49)
-        savedStack.addArrangedSubview(savedNumLabel)
-
-        savedPwdLabel.font = UIFont.systemFont(ofSize: 11)
-        savedPwdLabel.textColor = UIColor(hex: 0x6E8F7E)
-        savedStack.addArrangedSubview(savedPwdLabel)
+        savedRowsStack = UIStackView()
+        savedRowsStack.axis = .vertical
+        savedRowsStack.spacing = 10
+        savedStack.addArrangedSubview(savedRowsStack)
 
         savedCard = makeGlassCard(savedStack, radius: 22,
                                   pad: UIEdgeInsets(top: 12, left: 16, bottom: 12, right: 16))
-        savedCard.isUserInteractionEnabled = true
-        savedCard.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(onSavedTap)))
         box.addArrangedSubview(savedCard)
     }
 
-    // MARK: - saved account
+    // MARK: - saved accounts (最多保存 2 个账号)
+
+    /// 已保存账号列表：UserDefaults 里存 JSON 字符串，按最近使用排序，最多 2 个。
+    private func loadAccounts() -> [[String: String]] {
+        let d = UserDefaults.standard
+        if let s = d.string(forKey: "savedAccounts"),
+           let data = s.data(using: .utf8),
+           let arr = (try? JSONSerialization.jsonObject(with: data)) as? [[String: String]] {
+            return Array(arr.prefix(2))
+        }
+        // 老版本单账号数据（un/pwd/name/org）迁移为一条记录
+        let su = d.string(forKey: "un") ?? ""
+        if su.isEmpty { return [] }
+        let one: [String: String] = [
+            "un": su,
+            "pwd": d.string(forKey: "pwd") ?? "",
+            "name": d.string(forKey: "name") ?? "",
+            "org": d.string(forKey: "org") ?? ""
+        ]
+        if let data = try? JSONSerialization.data(withJSONObject: [one]),
+           let s = String(data: data, encoding: .utf8) {
+            d.set(s, forKey: "savedAccounts")
+        }
+        return [one]
+    }
+
+    private func saveAccountsList(_ list: [[String: String]]) {
+        if let data = try? JSONSerialization.data(withJSONObject: list),
+           let s = String(data: data, encoding: .utf8) {
+            UserDefaults.standard.set(s, forKey: "savedAccounts")
+        }
+    }
+
+    /// addIfMissing=true：密码登录成功，新账号插到最前，超过 2 个时挤掉最旧的；
+    /// addIfMissing=false：短信登录，只更新已有账号（不占新位置、不清掉已存的密码、不挤掉别的账号）。
+    private func storeAccount(un: String, pwd: String, name: String, org: String, addIfMissing: Bool) {
+        var list = loadAccounts()
+        let idx = list.firstIndex { ($0["un"] ?? "") == un }
+        if let i = idx {
+            let keepPwd = list[i]["pwd"] ?? ""
+            list.remove(at: i)
+            let item: [String: String] = [
+                "un": un,
+                "pwd": pwd.isEmpty ? keepPwd : pwd,
+                "name": name,
+                "org": org
+            ]
+            list.insert(item, at: addIfMissing ? 0 : min(i, list.count))
+        } else if addIfMissing {
+            list.insert(["un": un, "pwd": pwd, "name": name, "org": org], at: 0)
+        }
+        if list.count > 2 { list = Array(list.prefix(2)) }
+        saveAccountsList(list)
+        // 兼容老版本的“最近一次登录”键
+        let d = UserDefaults.standard
+        d.set(un, forKey: "un")
+        d.set(pwd, forKey: "pwd")
+        d.set(name, forKey: "name")
+        d.set(org, forKey: "org")
+    }
 
     private func updateSavedCard() {
-        let d = UserDefaults.standard
-        let su = d.string(forKey: "un") ?? ""
-        if su.isEmpty {
+        let accounts = loadAccounts()
+        savedRowsStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        if accounts.isEmpty {
             savedCard.isHidden = true
             return
         }
         savedCard.isHidden = false
-        let nm = d.string(forKey: "name") ?? ""
-        let org = d.string(forKey: "org") ?? ""
+        for (i, acc) in accounts.enumerated() {
+            savedRowsStack.addArrangedSubview(makeSavedRow(acc, index: i))
+        }
+    }
+
+    private func makeSavedRow(_ acc: [String: String], index: Int) -> UIView {
+        let nm = acc["name"] ?? ""
+        let org = acc["org"] ?? ""
+        let su = acc["un"] ?? ""
+        let pw = acc["pwd"] ?? ""
+
+        let rowStack = UIStackView()
+        rowStack.axis = .vertical
+        rowStack.spacing = 2
+
+        let titleLabel = UILabel()
         let title = nm.isEmpty ? "已保存账号" : nm
         let attr = NSMutableAttributedString(string: title, attributes: [
             .font: UIFont.boldSystemFont(ofSize: 16),
@@ -365,14 +425,29 @@ final class LoginViewController: UIViewController {
                 .foregroundColor: UIColor(hex: 0x5E826D)
             ]))
         }
-        savedNameLabel.attributedText = attr
-        savedNumLabel.text = "学号 / 账号：" + su
-        let pw = d.string(forKey: "pwd") ?? ""
-        if pw.isEmpty {
-            savedPwdLabel.text = "密码：未保存（请手动输入）· 点击卡片填入账号"
-        } else {
-            savedPwdLabel.text = "密码：已保存（••••••）· 点击卡片填入"
-        }
+        titleLabel.attributedText = attr
+        rowStack.addArrangedSubview(titleLabel)
+
+        let numLabel = UILabel()
+        numLabel.font = UIFont.systemFont(ofSize: 12)
+        numLabel.textColor = UIColor(hex: 0x335F49)
+        numLabel.text = "学号 / 账号：" + su
+        rowStack.addArrangedSubview(numLabel)
+
+        let pwdLabel = UILabel()
+        pwdLabel.font = UIFont.systemFont(ofSize: 11)
+        pwdLabel.textColor = UIColor(hex: 0x6E8F7E)
+        pwdLabel.text = pw.isEmpty
+            ? "密码：未保存（请手动输入）· 点击卡片填入账号"
+            : "密码：已保存（••••••）· 点击卡片填入"
+        rowStack.addArrangedSubview(pwdLabel)
+
+        let row = makeGlassCard(rowStack, radius: 16,
+                                pad: UIEdgeInsets(top: 10, left: 12, bottom: 10, right: 12))
+        row.tag = index
+        row.isUserInteractionEnabled = true
+        row.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(onAccountRowTap(_:))))
+        return row
     }
 
     private func playLoginEntrance() {
@@ -483,16 +558,17 @@ final class LoginViewController: UIViewController {
         eyeBtn.setTitle(pwdVisible ? "隐藏" : "显示", for: .normal)
     }
 
-    @objc private func onSavedTap() {
-        let d = UserDefaults.standard
-        let su = d.string(forKey: "un") ?? ""
-        if su.isEmpty { return }
-        unEdit.text = su
-        pwdEdit.text = d.string(forKey: "pwd") ?? ""
+    @objc private func onAccountRowTap(_ g: UITapGestureRecognizer) {
+        let accounts = loadAccounts()
+        let i = g.view?.tag ?? -1
+        guard i >= 0 && i < accounts.count else { return }
+        let acc = accounts[i]
+        unEdit.text = acc["un"] ?? ""
+        pwdEdit.text = acc["pwd"] ?? ""
         pwdVisible = false
         pwdEdit.isSecureTextEntry = true
         eyeBtn.setTitle("显示", for: .normal)
-        showKuguaToast("已填入已保存账号")
+        showKuguaToast("已填入账号：" + (acc["un"] ?? ""))
     }
 
     @objc private func onLoginClick() {
@@ -512,11 +588,8 @@ final class LoginViewController: UIViewController {
             guard let self = self else { return }
             do {
                 let name = try Api.shared.login(un: un, pwd: pw)
-                let d = UserDefaults.standard
-                d.set(un, forKey: "un")
-                d.set(pw, forKey: "pwd")
-                d.set(name, forKey: "name")
-                d.set(Api.shared.lastLoginOrg, forKey: "org")
+                self.storeAccount(un: un, pwd: pw, name: name,
+                                  org: Api.shared.lastLoginOrg, addIfMissing: true)
                 LogCenter.add("登录成功：" + name + "（" + un + "）")
                 DispatchQueue.main.async {
                     self.setLoginBusy(false)
@@ -715,11 +788,8 @@ final class LoginViewController: UIViewController {
                 }
                 let name = try Api.shared.smsLogin(phone: phone, code: code, opsid: opsid)
                 let num = Api.shared.lastLoginUserNumber.isEmpty ? phone : Api.shared.lastLoginUserNumber
-                let d = UserDefaults.standard
-                d.set(num, forKey: "un")
-                d.set("", forKey: "pwd")
-                d.set(name, forKey: "name")
-                d.set(Api.shared.lastLoginOrg, forKey: "org")
+                self.storeAccount(un: num, pwd: "", name: name,
+                                  org: Api.shared.lastLoginOrg, addIfMissing: false)
                 LogCenter.add("登录成功：" + name + "（" + num + "）")
                 DispatchQueue.main.async {
                     self.setLoginBusy(false)
