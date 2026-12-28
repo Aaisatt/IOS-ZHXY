@@ -11,7 +11,7 @@
 | 功能 | Android 版 | iOS 版 |
 | --- | --- | --- |
 | 卡片式登录页 | ✅ | ✅ `LoginViewController` |
-| 保存账号密码（卡片下方标注姓名 + 学号） | ✅ | ✅ `UserDefaults` + `savedCard`（未登录时隐藏） |
+| 保存账号密码（卡片下方标注姓名 + 学号） | ✅ | ✅ 最多保存 **2 个账号**（`savedAccounts` JSON），每张卡片显示姓名 + 学号，点哪条就填入哪条；登录过的账号自动排到最前，超出 2 个时挤掉最旧的 |
 | 密码显示 / 隐藏 | ✅ | ✅ 眼睛按钮「显示/隐藏」 |
 | 登录按钮反馈 | ✅ | ✅ 按压缩放 + 触感 + Toast「正在登录…」+ 转圈 |
 | 冷启动卡片逐个飞入动画 | ✅ | ✅ `playLoginEntrance()`（3 张卡依次弹簧弹入） |
@@ -100,7 +100,7 @@ open KuguaYN.xcodeproj
 | Bundle ID | `com.kugua.yn` | 可自行改（`project.yml` / Xcode） |
 | 网络 | `NSAllowsArbitraryLoads = true` | 8101 闸机整合平台是 **http**（`113.12.66.114:8101`） |
 | 权限 | 通知 | 需要用户授权（iOS 首次使用会弹窗；Android 的 `POST_NOTIFICATIONS` 等价） |
-| 本地存储 | `UserDefaults`（`un` / `pwd` / `name` / `selfApproved`） | 与 Android 的 SharedPreferences 一致（明文，仅本机） |
+| 本地存储 | `UserDefaults`（`savedAccounts` 最多 2 个账号的 JSON + `un` / `pwd` / `name` / `org` / `selfApproved`） | 与 Android 的 SharedPreferences 一致（明文，仅本机）；旧版单账号数据启动时自动迁移 |
 | 端口 | 8101 | 与 Android 版同一套接口（`/api/ynedut-gate/leave/list`） |
 
 ## 与 Android 版相同的接口（便于排错）
